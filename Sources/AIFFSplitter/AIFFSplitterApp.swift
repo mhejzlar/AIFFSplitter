@@ -54,6 +54,16 @@ struct AppCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("Open AIFF…") { model.openPanel() }
                 .keyboardShortcut("o")
+            Divider()
+            Button("Save Settings Next to AIFF") { model.saveSettings(choose: false) }
+                .keyboardShortcut("s")
+                .disabled(model.analysis == nil)
+            Button("Save Settings As…") { model.saveSettings(choose: true) }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(model.analysis == nil)
+            Button("Apply Settings File…") { model.loadSettingsPanel() }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+                .disabled(model.analysis == nil)
         }
         CommandGroup(after: .importExport) {
             Button("Export Checked Parts") { model.startExport() }

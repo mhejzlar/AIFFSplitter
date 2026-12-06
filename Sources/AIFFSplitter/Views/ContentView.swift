@@ -40,6 +40,12 @@ struct ContentView: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
+        .alert("Settings", isPresented: Binding(get: { model.infoMessage != nil },
+                                                set: { if !$0 { model.infoMessage = nil } })) {
+            Button("OK") { model.infoMessage = nil }
+        } message: {
+            Text(model.infoMessage ?? "")
+        }
         .sheet(isPresented: $model.showExportResults) { ExportResultsSheet() }
         .onAppear(perform: installKeys)
         .navigationTitle(model.analysis?.url.lastPathComponent ?? "AIFF Splitter")

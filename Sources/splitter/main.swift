@@ -257,6 +257,22 @@ func runSplitterTests() -> Bool {
     let re = try? SourceAnalyzer.measure(url: src, startFrame: a.parts[1].startFrame, endFrame: a.parts[1].endFrame)
     ok("Re-measure an edited region matches", abs((re?.integrated ?? 0) - (a.partResults[1].integrated ?? 1)) < 0.01)
 
+    print("\nSettings file (re-apply after a new bounce):")
+    let session = SplitterSession(sourceFileName: "test.aif", parts: [
+        .init(markerName: "Intro", occurrence: 0, name: "Úvod", startOffset: -0.5, endOffset: 0.25, checked: false, correctionMode: .limiter),
+        .init(markerName: "Verse", occurrence: 1, name: "Verse 2", startOffset: 0, endOffset: 0, checked: true, correctionMode: nil),
+        .init(markerName: "Gone", occurrence: 0, name: "Gone", startOffset: 0, endOffset: 0, checked: true, correctionMode: nil),
+    ], export: ExportSettings(), keepSourceBits: true, naming: NamingScheme(), overwrite: false, outputFolder: nil,
+       correctionMode: .gainOnly, correctionTarget: -16, correctionCeiling: -1, commonGain: false,
+       contentKind: "music", profileID: UUID(), previewAsExported: true)
+    let sessURL = dir.appendingPathComponent("test.aiffsplitter.json")
+    let reread = try? { try session.write(to: sessURL); return try SplitterSession.read(from: sessURL) }()
+    ok("JSON round trip", reread?.parts == session.parts && reread?.correctionTarget == -16)
+    ok("Default file name", SplitterSession.defaultURL(for: src).lastPathComponent == "test.aiffsplitter.json")
+    let m = session.match(markerNames: ["Intro", "Verse", "Chorus", "verse"])
+    ok("Match by marker name + occurrence", m.matched[0]?.name == "Úvod" && m.matched[3]?.name == "Verse 2"
+       && m.matched[1] == nil && m.matched[2] == nil && m.unmatched.map(\.markerName) == ["Gone"])
+
     print("\nNaming:")
     var naming = NamingScheme()
     naming.numbered = true; naming.startNumber = "01"; naming.separator = " "; naming.suffix = "_v2"

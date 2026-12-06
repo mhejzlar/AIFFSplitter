@@ -2,7 +2,7 @@ import Foundation
 import LoudnessKit
 
 /// How exported files are named: "[NN<sep>]<marker name><suffix>.<ext>"
-public struct NamingScheme: Sendable, Equatable {
+public struct NamingScheme: Sendable, Equatable, Codable {
     public var numbered: Bool = false
     /// Editable start number; its length sets the zero padding ("01" → 01, 02…; "1" → 1, 2…).
     public var startNumber: String = "01"
@@ -38,7 +38,7 @@ public struct NamingScheme: Sendable, Equatable {
 }
 
 /// Loudness correction applied on export.
-public enum CorrectionMode: String, CaseIterable, Identifiable, Sendable {
+public enum CorrectionMode: String, CaseIterable, Identifiable, Sendable, Codable {
     case none, gainOnly, peakSafe, limiter
     public var id: String { rawValue }
     public var label: String {

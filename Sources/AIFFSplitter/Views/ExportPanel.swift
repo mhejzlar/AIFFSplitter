@@ -162,6 +162,13 @@ struct ExportPanel: View {
                     if !model.exportResults.isEmpty {
                         Button("Show last export results") { model.showExportResults = true }.buttonStyle(.link)
                     }
+                    Button {
+                        model.saveSettings(choose: false)
+                    } label: {
+                        Label("Save settings for the next bounce (⌘S)", systemImage: "square.and.arrow.down")
+                    }
+                    .buttonStyle(.link)
+                    .help("Saves part names, region edits, checks, loudness correction and export settings next to the AIFF. They are offered again when the re-bounced AIFF is opened.")
                 }
             }
         }

@@ -51,7 +51,7 @@ public enum FadeCurve: String, CaseIterable, Identifiable, Codable, Sendable {
     }
 }
 
-public struct ExportSettings: Sendable, Equatable {
+public struct ExportSettings: Sendable, Equatable, Codable {
     public var format: OutputFormat = .wav
     /// 16 / 24 / 32 (32 = float, WAV only). Ignored for MP3.
     public var bitDepth: Int = 24

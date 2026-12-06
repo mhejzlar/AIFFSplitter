@@ -48,6 +48,7 @@ final class AppModel: ObservableObject {
     @Published var loadingURL: URL?
     @Published var loadProgress: Double = 0
     @Published var errorMessage: String?
+    @Published var infoMessage: String?
 
     // selection
     @Published var checked: Set<Int> = []         // parts to export / compare
@@ -172,6 +173,111 @@ final class AppModel: ObservableObject {
         guard let r = result(i) else { return nil }
         return CorrectionPlanner.plan(results: [r], mode: mode(for: i), target: correctionTarget,
                                       ceiling: correctionCeiling, commonGain: false).first
+    }
+
+    // MARK: - Settings file (re-apply after a new bounce)
+
+    func makeSession() -> SplitterSession? {
+        guard let a = analysis, originalParts.count == a.parts.count else { return nil }
+        let sr = a.sampleRate
+        let keys = SplitterSession.keys(markerNames: originalParts.map(\.name))
+        let entries = a.parts.indices.map { i in
+            SplitterSession.Entry(markerName: keys[i].0, occurrence: keys[i].1, name: a.parts[i].name,
+                                  startOffset: Double(a.parts[i].startFrame - originalParts[i].startFrame) / sr,
+                                  endOffset: Double(a.parts[i].endFrame - originalParts[i].endFrame) / sr,
+                                  checked: checked.contains(i), correctionMode: partModes[i])
+        }
+        return SplitterSession(sourceFileName: a.url.lastPathComponent, parts: entries, export: settings,
+                               keepSourceBits: keepSourceBits, naming: naming, overwrite: overwrite,
+                               outputFolder: outputFolder?.path, correctionMode: correctionMode,
+                               correctionTarget: correctionTarget, correctionCeiling: correctionCeiling,
+                               commonGain: commonGain, contentKind: contentKind.rawValue, profileID: profileID,
+                               previewAsExported: previewAsExported)
+    }
+
+    func saveSettings(choose: Bool) {
+        guard let a = analysis, let s = makeSession() else { return }
+        var url = SplitterSession.defaultURL(for: a.url)
+        if choose {
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = url.lastPathComponent
+            panel.directoryURL = url.deletingLastPathComponent()
+            panel.message = "Settings are re-applied automatically when an AIFF with the same name is opened from this folder."
+            guard panel.runModal() == .OK, let u = panel.url else { return }
+            url = u
+        }
+        do {
+            try s.write(to: url)
+            infoMessage = "Settings saved to \(url.lastPathComponent). After a new bounce from Logic, open the AIFF again: part names, region edits, checks, loudness correction and export settings are applied to the parts with the same marker names."
+        } catch {
+            errorMessage = "Could not save settings: \(error.localizedDescription)"
+        }
+    }
+
+    func loadSettingsPanel() {
+        guard analysis != nil else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.directoryURL = analysis?.url.deletingLastPathComponent()
+        panel.message = "Choose an AIFF Splitter settings file to apply to this file."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { applySession(try SplitterSession.read(from: url), source: url) }
+        catch { errorMessage = "Could not read settings: \(error.localizedDescription)" }
+    }
+
+    private func offerSavedSettings(for audio: URL) {
+        let url = SplitterSession.defaultURL(for: audio)
+        guard FileManager.default.fileExists(atPath: url.path),
+              let s = try? SplitterSession.read(from: url) else { return }
+        let alert = NSAlert()
+        alert.messageText = "Apply saved settings?"
+        let date = DateFormatter.localizedString(from: s.savedAt, dateStyle: .medium, timeStyle: .short)
+        alert.informativeText = "\(url.lastPathComponent) (saved \(date)) has part names, region edits, checks, loudness correction and export settings for \(s.parts.count) part\(s.parts.count == 1 ? "" : "s")."
+        alert.addButton(withTitle: "Apply")
+        alert.addButton(withTitle: "Ignore")
+        if alert.runModal() == .alertFirstButtonReturn { applySession(s, source: url) }
+    }
+
+    func applySession(_ s: SplitterSession, source: URL) {
+        guard var a = analysis, originalParts.count == a.parts.count else { return }
+        // global settings (order matters: content kind → profile → target / ceiling → mode → per part)
+        settings = s.export
+        keepSourceBits = s.keepSourceBits
+        naming = s.naming
+        overwrite = s.overwrite
+        outputFolder = s.outputFolder.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        if let k = ContentKind(rawValue: s.contentKind) { contentKind = k }
+        if profiles.contains(where: { $0.id == s.profileID }) { profileID = s.profileID }
+        correctionTarget = s.correctionTarget
+        correctionCeiling = s.correctionCeiling
+        commonGain = s.commonGain
+        previewAsExported = s.previewAsExported
+        correctionMode = s.correctionMode
+        partModes = [:]
+
+        // parts: start from the marker regions of this bounce
+        a.parts = originalParts
+        analysis = a
+        let (matched, unmatched) = s.match(markerNames: originalParts.map(\.name))
+        let sr = a.sampleRate
+        var newChecked = Set(a.parts.indices)
+        for (i, e) in matched.sorted(by: { $0.key < $1.key }) {
+            if !e.checked { newChecked.remove(i) }
+            if let m = e.correctionMode { partModes[i] = m }
+            renamePart(i, e.name)
+            if e.startOffset != 0 {
+                moveBoundary(of: i, start: true, toFrame: originalParts[i].startFrame + Int((e.startOffset * sr).rounded()), commit: e.endOffset == 0)
+            }
+            if e.endOffset != 0 {
+                moveBoundary(of: i, start: false, toFrame: originalParts[i].endFrame + Int((e.endOffset * sr).rounded()), commit: true)
+            }
+        }
+        checked = newChecked
+        var lines = ["Applied \(source.lastPathComponent) to \(matched.count) of \(a.parts.count) part\(a.parts.count == 1 ? "" : "s")."]
+        let fresh = a.parts.indices.filter { matched[$0] == nil }.map { "“\(originalParts[$0].name)”" }
+        if !fresh.isEmpty { lines.append("New parts (default settings): \(fresh.joined(separator: ", ")).") }
+        if !unmatched.isEmpty { lines.append("No marker found for: \(unmatched.map { "“\($0.markerName)”" }.joined(separator: ", ")).") }
+        infoMessage = lines.joined(separator: "\n")
     }
 
     // MARK: - Region editing
@@ -384,6 +490,7 @@ final class AppModel: ObservableObject {
                 if a.markers.isEmpty {
                     errorMessage = "No markers found in this file – it is treated as one part."
                 }
+                offerSavedSettings(for: a.url)
             case .failure(let e):
                 errorMessage = "Could not open \(url.lastPathComponent): \(e.localizedDescription)"
             }
