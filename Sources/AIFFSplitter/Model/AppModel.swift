@@ -174,6 +174,75 @@ final class AppModel: ObservableObject {
                                       ceiling: correctionCeiling, commonGain: false).first
     }
 
+    // MARK: - Region editing
+
+    /// Part boundaries can be dragged on the timeline only when unlocked.
+    @Published var regionsUnlocked = false
+    /// Regions as read from the markers (for reset / "edited" badges).
+    private(set) var originalParts: [AudioPart] = []
+    @Published var measuring: Set<Int> = []
+
+    func isEdited(_ i: Int) -> Bool {
+        guard originalParts.indices.contains(i), parts.indices.contains(i) else { return false }
+        return originalParts[i].startFrame != parts[i].startFrame || originalParts[i].endFrame != parts[i].endFrame
+    }
+
+    var hasEditedRegions: Bool { parts.indices.contains { isEdited($0) } }
+
+    /// Allowed range for part i's boundaries: between its neighbours and the file ends.
+    func limits(for i: Int) -> (lo: Int, hi: Int) {
+        guard let a = analysis else { return (0, 0) }
+        let lo = i > 0 ? a.parts[i - 1].endFrame : 0
+        let hi = i + 1 < a.parts.count ? a.parts[i + 1].startFrame : a.frameCount
+        return (lo, hi)
+    }
+
+    /// Moves a boundary of part i. `commit` re-measures the part.
+    func moveBoundary(of i: Int, start: Bool, toFrame f: Int, commit: Bool) {
+        guard var a = analysis, a.parts.indices.contains(i) else { return }
+        let minLen = Int(0.1 * a.sampleRate)
+        let (lo, hi) = limits(for: i)
+        var p = a.parts[i]
+        if start {
+            p.startFrame = min(max(lo, f), p.endFrame - minLen)
+        } else {
+            p.endFrame = max(min(hi, f), p.startFrame + minLen)
+        }
+        if p != a.parts[i] {
+            a.parts[i] = p
+            analysis = a
+        }
+        if commit { remeasure(i) }
+    }
+
+    func resetRegions() {
+        guard var a = analysis, originalParts.count == a.parts.count else { return }
+        let edited = parts.indices.filter { isEdited($0) }
+        a.parts = originalParts
+        analysis = a
+        edited.forEach(remeasure)
+    }
+
+    private func remeasure(_ i: Int) {
+        guard let a = analysis, a.parts.indices.contains(i) else { return }
+        let p = a.parts[i]
+        let url = a.url
+        measuring.insert(i)
+        Task {
+            let r = await Task.detached(priority: .userInitiated) {
+                try? SourceAnalyzer.measure(url: url, startFrame: p.startFrame, endFrame: p.endFrame)
+            }.value
+            guard var cur = analysis, cur.url == url, cur.parts.indices.contains(i) else { return }
+            // a newer edit is on its way – it will measure again
+            guard cur.parts[i].startFrame == p.startFrame, cur.parts[i].endFrame == p.endFrame else { return }
+            measuring.remove(i)
+            if let r {
+                cur.partResults[i] = r
+                analysis = cur
+            }
+        }
+    }
+
     /// Asks the timeline to zoom to `zoomPart`.
     @Published var zoomToken = 0
     var zoomPart: Int?
@@ -266,6 +335,8 @@ final class AppModel: ObservableObject {
             switch result {
             case .success(let a):
                 analysis = a
+                originalParts = a.parts
+                regionsUnlocked = false
                 checked = Set(a.parts.indices)
                 focused = a.parts.isEmpty ? nil : 0
                 referencePart = nil

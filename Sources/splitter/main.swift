@@ -254,6 +254,9 @@ func runSplitterTests() -> Bool {
     ok("Waveform envelope", a.waveform.count == (total + a.waveform.bucketFrames - 1) / a.waveform.bucketFrames
        && abs(Double(a.waveform.reduce(0, a.waveform.count).1) - pow(10, -18.0 / 20)) < 0.01)
 
+    let re = try? SourceAnalyzer.measure(url: src, startFrame: a.parts[1].startFrame, endFrame: a.parts[1].endFrame)
+    ok("Re-measure an edited region matches", abs((re?.integrated ?? 0) - (a.partResults[1].integrated ?? 1)) < 0.01)
+
     print("\nNaming:")
     var naming = NamingScheme()
     naming.numbered = true; naming.startNumber = "01"; naming.separator = " "; naming.suffix = "_v2"

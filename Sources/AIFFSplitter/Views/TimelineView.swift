@@ -83,20 +83,31 @@ struct TimelineView: View {
                     ZStack(alignment: .topLeading) {
                         TimelineCanvas(analysis: a, start: vp.start, length: vp.length, layout: layout,
                                        checked: model.checked, focused: model.focused,
-                                       showMomentary: model.showMomentary, profile: model.profile)
+                                       showMomentary: model.showMomentary, profile: model.profile,
+                                       unlocked: model.regionsUnlocked)
                         PlayheadOverlay(vp: vp, height: layout.height, width: geo.size.width)
                         HoverOverlay(hover: hover, analysis: a, vp: vp, width: geo.size.width, height: layout.height)
                     }
                     .contentShape(Rectangle())
                     .gesture(SpatialTapGesture().onEnded { e in click(at: e.location, width: geo.size.width, layout: layout, a) })
+                    .simultaneousGesture(DragGesture(minimumDistance: 2).onChanged { g in
+                        drag(g, width: geo.size.width, a, ended: false)
+                    }.onEnded { g in
+                        drag(g, width: geo.size.width, a, ended: true)
+                    })
                     .onContinuousHover { phase in
                         switch phase {
                         case .active(let p):
+                            if model.regionsUnlocked {
+                                if handle(near: p.x, width: geo.size.width, a) != nil { NSCursor.resizeLeftRight.set() }
+                                else { NSCursor.arrow.set() }
+                            }
                             vp.hovering = true
                             let t = vp.start + Double(p.x / max(geo.size.width, 1)) * vp.length
                             vp.hoverTime = t
                             hover.x = p.x
                         case .ended:
+                            if model.regionsUnlocked { NSCursor.arrow.set() }
                             vp.hovering = false
                             vp.hoverTime = nil
                             hover.x = nil
@@ -129,6 +140,24 @@ struct TimelineView: View {
             Toggle("Waveform", isOn: $model.showWaveform)
             Toggle("Loudness", isOn: $model.showLoudness)
             Toggle("Momentary", isOn: $model.showMomentary).disabled(!model.showLoudness)
+            Divider().frame(height: 16)
+            Button {
+                model.regionsUnlocked.toggle()
+            } label: {
+                Image(systemName: model.regionsUnlocked ? "lock.open.fill" : "lock.fill")
+                    .foregroundStyle(model.regionsUnlocked ? Color.orange : Color.secondary)
+            }
+            .buttonStyle(.borderless)
+            .help(model.regionsUnlocked ? "Regions unlocked – drag part edges on the timeline (snaps to markers; hold ⌥ to move freely). Click to lock."
+                                        : "Regions locked – click to edit part start / end by dragging")
+            if model.regionsUnlocked {
+                Text("Drag part edges").font(.caption).foregroundStyle(.orange)
+            }
+            if model.hasEditedRegions {
+                Button("Reset regions") { model.resetRegions() }
+                    .buttonStyle(.link).font(.caption)
+                    .help("Restore the regions defined by the markers")
+            }
             Spacer()
             Text("\(Fmt.time(vp.start)) – \(Fmt.time(vp.end))")
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -151,6 +180,40 @@ struct TimelineView: View {
         }
         .toggleStyle(.checkbox)
         .font(.callout)
+    }
+
+    // MARK: region editing
+
+    /// Part boundary within 6 px of x: (part index, is start).
+    private func handle(near x: CGFloat, width: CGFloat, _ a: SourceAnalysis) -> (Int, Bool)? {
+        var best: (Int, Bool, CGFloat)? = nil
+        for (i, p) in a.parts.enumerated() {
+            for (isStart, t) in [(true, p.start(a.sampleRate)), (false, p.end(a.sampleRate))] {
+                let px = CGFloat((t - vp.start) / vp.length) * width
+                let d = abs(px - x)
+                if d <= 6, d < (best?.2 ?? .infinity) { best = (i, isStart, d) }
+            }
+        }
+        return best.map { ($0.0, $0.1) }
+    }
+
+    private func drag(_ g: DragGesture.Value, width: CGFloat, _ a: SourceAnalysis, ended: Bool) {
+        guard model.regionsUnlocked else { return }
+        if hover.dragging == nil {
+            guard let h = handle(near: g.startLocation.x, width: width, a) else { return }
+            hover.dragging = h
+        }
+        guard let (i, isStart) = hover.dragging else { return }
+        var t = vp.start + Double(g.location.x / max(width, 1)) * vp.length
+        // snap to markers within 6 px unless ⌥ is held
+        if !NSEvent.modifierFlags.contains(.option) {
+            let tol = 6 / Double(max(width, 1)) * vp.length
+            if let m = a.markers.map({ Double($0.frame) / a.sampleRate }).min(by: { abs($0 - t) < abs($1 - t) }), abs(m - t) <= tol {
+                t = m
+            }
+        }
+        model.moveBoundary(of: i, start: isStart, toFrame: Int((t * a.sampleRate).rounded()), commit: ended)
+        if ended { hover.dragging = nil }
     }
 
     private func click(at p: CGPoint, width: CGFloat, layout: TimelineLayout, _ a: SourceAnalysis) {
@@ -213,6 +276,7 @@ struct TimelineView: View {
 final class HoverState: ObservableObject {
     @Published var x: CGFloat?
     var monitor: Any?
+    var dragging: (Int, Bool)?
 }
 
 // MARK: - Static drawing
@@ -226,6 +290,7 @@ struct TimelineCanvas: View {
     let focused: Int?
     let showMomentary: Bool
     let profile: TargetProfile
+    var unlocked = false
 
     var body: some View {
         Canvas(rendersAsynchronously: false) { ctx, size in
@@ -300,6 +365,16 @@ struct TimelineCanvas: View {
             ctx.fill(path, with: .color(c.opacity(checked.contains(i) ? 0.85 : 0.28)))
             if focused == i {
                 ctx.stroke(path, with: .color(.primary), lineWidth: 2)
+            }
+            if unlocked {
+                // drag handles at both edges, through all lanes
+                for hx in [x0, x1] {
+                    var edge = Path()
+                    edge.move(to: CGPoint(x: hx, y: y)); edge.addLine(to: CGPoint(x: hx, y: layout.height))
+                    ctx.stroke(edge, with: .color(.orange.opacity(0.9)), lineWidth: 2)
+                    ctx.fill(Path(roundedRect: CGRect(x: hx - 4, y: y + 2, width: 8, height: h - 4), cornerRadius: 2),
+                             with: .color(.orange))
+                }
             }
             var inner = ctx
             inner.clip(to: Path(rect.insetBy(dx: 4, dy: 0)))

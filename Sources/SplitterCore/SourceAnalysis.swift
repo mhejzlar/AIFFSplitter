@@ -158,6 +158,31 @@ public enum SourceAnalyzer {
                                        minValues: wMin, maxValues: wMax, rmsValues: wRms))
     }
 
+    /// Measures frames [start, end) of a file on their own (used after a part's region is edited).
+    public static func measure(url: URL, startFrame: Int, endFrame: Int) throws -> LoudnessResult {
+        let file = try AVAudioFile(forReading: url)
+        let format = file.processingFormat
+        let channels = Int(format.channelCount)
+        let end = min(endFrame, Int(file.length))
+        var o = AnalyzerOptions()
+        o.expectedFrames = max(0, end - startFrame)
+        let analyzer = LoudnessAnalyzer(sampleRate: format.sampleRate, channelCount: channels, options: o)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 65_536) else {
+            throw AudioFileAnalysisError.cannotAllocateBuffer
+        }
+        file.framePosition = AVAudioFramePosition(max(0, startFrame))
+        var left = end - max(0, startFrame)
+        while left > 0 {
+            try file.read(into: buffer, frameCount: AVAudioFrameCount(min(65_536, left)))
+            let n = Int(buffer.frameLength)
+            if n == 0 { break }
+            guard let data = buffer.floatChannelData else { throw AudioFileAnalysisError.noChannelData }
+            analyzer.process((0..<channels).map { UnsafePointer(data[$0]) }, frameCount: n)
+            left -= n
+        }
+        return analyzer.finish()
+    }
+
     /// Measures a written file (used by the export correction loop and the self-test).
     public static func measure(url: URL, spectrum: Bool = false) throws -> LoudnessResult {
         let file = try AVAudioFile(forReading: url)

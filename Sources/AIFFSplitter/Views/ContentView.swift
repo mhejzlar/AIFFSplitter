@@ -233,7 +233,7 @@ struct PartRow: View {
             RoundedRectangle(cornerRadius: 2).fill(Palette.track(index)).frame(width: 4, height: 30)
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(index + 1). \(p.name)").lineLimit(1)
-                Text("\(Fmt.time(p.start(sr))) – \(Fmt.time(p.end(sr)))  ·  \(Fmt.time(p.duration(sr)))\(p.endedByEndMarker ? "  ·  end" : "")")
+                Text("\(Fmt.time(p.start(sr))) – \(Fmt.time(p.end(sr)))  ·  \(Fmt.time(p.duration(sr)))\(model.isEdited(index) ? "  ·  edited" : p.endedByEndMarker ? "  ·  end" : "")")
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
             Spacer(minLength: 4)
