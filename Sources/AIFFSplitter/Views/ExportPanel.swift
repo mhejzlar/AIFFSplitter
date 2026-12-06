@@ -97,14 +97,20 @@ struct ExportPanel: View {
                 Toggle("Number prefix", isOn: $model.naming.numbered)
                 if model.naming.numbered {
                     LabeledContent("Start at") {
-                        TextField("01", text: $model.naming.startNumber).frame(width: 60).multilineTextAlignment(.trailing)
+                        HStack(spacing: 4) {
+                            TextField("", text: $model.naming.startNumber, prompt: Text("01"))
+                                .labelsHidden().frame(width: 60).multilineTextAlignment(.trailing)
+                            Stepper("", onIncrement: { stepStart(1) }, onDecrement: { stepStart(-1) }).labelsHidden()
+                        }
                     }
                     LabeledContent("Separator") {
-                        TextField(" ", text: $model.naming.separator).frame(width: 60).multilineTextAlignment(.trailing)
+                        TextField("", text: $model.naming.separator, prompt: Text("space"))
+                            .labelsHidden().frame(width: 60).multilineTextAlignment(.trailing)
                     }
                 }
                 LabeledContent("Suffix") {
-                    TextField("e.g. _master", text: $model.naming.suffix).frame(width: 140)
+                    TextField("", text: $model.naming.suffix, prompt: Text("e.g. _master"))
+                        .labelsHidden().frame(width: 140)
                 }
                 Toggle("Overwrite existing files", isOn: $model.overwrite)
                 VStack(alignment: .leading, spacing: 2) {
@@ -189,6 +195,14 @@ struct ExportPanel: View {
     private var rateBinding: Binding<Double> {
         Binding(get: { model.settings.sampleRate ?? 0 },
                 set: { model.settings.sampleRate = $0 == 0 ? nil : $0 })
+    }
+
+    /// Steps the start number, keeping its zero padding ("01" → "02", "09" → "10").
+    private func stepStart(_ delta: Int) {
+        let digits = model.naming.startNumber.filter(\.isNumber)
+        let width = max(1, digits.count)
+        let n = String(max(0, (Int(digits) ?? 1) + delta))
+        model.naming.startNumber = String(repeating: "0", count: max(0, width - n.count)) + n
     }
 
     private func msField(_ value: Binding<Double>) -> some View {
