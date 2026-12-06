@@ -54,6 +54,9 @@ struct AppCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("Open AIFF…") { model.openPanel() }
                 .keyboardShortcut("o")
+            Button("Reload File") { model.reload() }
+                .keyboardShortcut("r")
+                .disabled(model.analysis == nil)
             Divider()
             Button("Save Settings Next to AIFF") { model.saveSettings(choose: false) }
                 .keyboardShortcut("s")

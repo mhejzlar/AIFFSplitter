@@ -100,6 +100,9 @@ struct ContentView: View {
         ToolbarItemGroup(placement: .navigation) {
             Button { model.openPanel() } label: { Label("Open", systemImage: "folder") }
                 .help("Open an AIFF (⌘O)")
+            Button { model.reload() } label: { Label("Reload", systemImage: "arrow.clockwise") }
+                .help("Reload the AIFF from disk, e.g. after a new bounce from Logic (⌘R). Names, region edits and settings are kept.")
+                .disabled(model.analysis == nil || model.loadingURL != nil)
         }
         ToolbarItemGroup(placement: .principal) {
             Button { model.togglePlay() } label: {

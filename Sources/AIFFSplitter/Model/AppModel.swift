@@ -257,7 +257,8 @@ final class AppModel: ObservableObject {
         if alert.runModal() == .alertFirstButtonReturn { applySession(s, source: url) }
     }
 
-    func applySession(_ s: SplitterSession, source: URL) {
+    /// quiet: only report when parts could not be matched (used by Reload).
+    func applySession(_ s: SplitterSession, source: URL, quiet: Bool = false) {
         guard var a = analysis, originalParts.count == a.parts.count else { return }
         // global settings (order matters: content kind → profile → target / ceiling → mode → per part)
         settings = s.export
@@ -296,7 +297,10 @@ final class AppModel: ObservableObject {
         let fresh = a.parts.indices.filter { matched[$0] == nil }.map { "“\(originalParts[$0].name)”" }
         if !fresh.isEmpty { lines.append("New parts (default settings): \(fresh.joined(separator: ", ")).") }
         if !unmatched.isEmpty { lines.append("No marker found for: \(unmatched.map { "“\($0.markerName)”" }.joined(separator: ", ")).") }
-        infoMessage = lines.joined(separator: "\n")
+        if !quiet || lines.count > 1 {
+            if quiet { lines[0] = "Reloaded – your edits were kept for \(matched.count) of \(a.parts.count) part\(a.parts.count == 1 ? "" : "s")." }
+            infoMessage = lines.joined(separator: "\n")
+        }
     }
 
     // MARK: - Region editing
@@ -468,7 +472,17 @@ final class AppModel: ObservableObject {
         if panel.runModal() == .OK, let url = panel.url { open(url) }
     }
 
-    func open(_ url: URL) {
+    /// Re-reads the current file from disk (e.g. after a new bounce) and keeps the edits:
+    /// names, region edits, checks, per-part correction and export settings, matched by marker name.
+    func reload() {
+        guard let a = analysis, loadingURL == nil else { return }
+        open(a.url, keeping: makeSession())
+    }
+
+    func open(_ url: URL) { open(url, keeping: nil) }
+
+    private func open(_ url: URL, keeping session: SplitterSession?) {
+        let previousPosition = session != nil ? player.position : 0
         loadTask?.cancel()
         cancelFlag.cancelled = true
         let flag = CancelFlag()
@@ -509,7 +523,12 @@ final class AppModel: ObservableObject {
                 if a.markers.isEmpty {
                     errorMessage = "No markers found in this file – it is treated as one part."
                 }
-                offerSavedSettings(for: a.url)
+                if let session {
+                    applySession(session, source: url, quiet: true)
+                    player.seek(to: min(previousPosition, a.duration))
+                } else {
+                    offerSavedSettings(for: a.url)
+                }
             case .failure(let e):
                 errorMessage = "Could not open \(url.lastPathComponent): \(e.localizedDescription)"
             }
