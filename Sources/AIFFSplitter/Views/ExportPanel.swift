@@ -1,0 +1,259 @@
+import SwiftUI
+import AppKit
+import LoudnessKit
+import SplitterCore
+
+struct ExportPanel: View {
+    @EnvironmentObject private var model: AppModel
+    private let mp3Encoder = PartExporter.mp3EncoderName
+    private static let rates: [Double] = [44_100, 48_000, 88_200, 96_000]
+
+    var body: some View {
+        Form {
+            Section("Output") {
+                LabeledContent("Folder") {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text(model.resolvedOutputFolder?.lastPathComponent ?? "—")
+                            .lineLimit(1).truncationMode(.middle)
+                            .help(model.resolvedOutputFolder?.path ?? "")
+                        HStack {
+                            if model.outputFolder != nil {
+                                Button("Default") { model.outputFolder = nil }.buttonStyle(.link)
+                            }
+                            Button("Choose…") { model.chooseOutputFolder() }.buttonStyle(.link)
+                        }
+                        .font(.caption)
+                    }
+                }
+                Picker("Format", selection: $model.settings.format) {
+                    ForEach(OutputFormat.allCases) { f in
+                        Text(f == .mp3 && mp3Encoder == nil ? "MP3 (needs LAME)" : f.label).tag(f)
+                    }
+                }
+                if model.settings.format == .mp3 {
+                    Picker("Bit rate", selection: $model.settings.mp3Kbps) {
+                        ForEach([320, 256, 192, 128], id: \.self) { Text("\($0) kbps").tag($0) }
+                    }
+                    if mp3Encoder == nil {
+                        Text("macOS has no MP3 encoder. Install LAME with Homebrew:  brew install lame")
+                            .font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+                    } else {
+                        Text("Encoder: \(mp3Encoder!)").font(.caption).foregroundStyle(.secondary)
+                    }
+                } else {
+                    Picker("Bit depth", selection: bitBinding) {
+                        Text("Source (\(sourceBitsLabel))").tag(0)
+                        ForEach(model.settings.format.bitDepths, id: \.self) { b in
+                            Text(b == 32 ? "32-bit float" : "\(b)-bit").tag(b)
+                        }
+                    }
+                    if model.effectiveSettings.bitDepth == 16 {
+                        Toggle("TPDF dither", isOn: $model.settings.dither)
+                    }
+                }
+                Picker("Sample rate", selection: rateBinding) {
+                    Text("Source (\(PartsSidebar.khz(model.sampleRate)))").tag(0.0)
+                    ForEach(Self.rates.filter { abs($0 - model.sampleRate) > 1 }, id: \.self) { r in
+                        Text("\(PartsSidebar.khz(r)) – resample").tag(r)
+                    }
+                }
+                if abs(model.outputSampleRate - model.sampleRate) > 1 {
+                    Text("High-quality resampling (Core Audio mastering SRC) to \(PartsSidebar.khz(model.outputSampleRate)).")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+
+            Section("Fades") {
+                LabeledContent("Fade in") { msField($model.settings.fadeInMs) }
+                LabeledContent("Fade out") { msField($model.settings.fadeOutMs) }
+                Picker("Curve", selection: $model.settings.fadeCurve) {
+                    ForEach(FadeCurve.allCases) { Text($0.label).tag($0) }
+                }
+                Button("Reset to 500 / 1500 ms") {
+                    model.settings.fadeInMs = 500
+                    model.settings.fadeOutMs = 1500
+                }
+                .buttonStyle(.link).font(.caption)
+            }
+
+            Section("File names") {
+                Toggle("Number prefix", isOn: $model.naming.numbered)
+                if model.naming.numbered {
+                    LabeledContent("Start at") {
+                        TextField("01", text: $model.naming.startNumber).frame(width: 60).multilineTextAlignment(.trailing)
+                    }
+                    LabeledContent("Separator") {
+                        TextField(" ", text: $model.naming.separator).frame(width: 60).multilineTextAlignment(.trailing)
+                    }
+                }
+                LabeledContent("Suffix") {
+                    TextField("e.g. _master", text: $model.naming.suffix).frame(width: 140)
+                }
+                Toggle("Overwrite existing files", isOn: $model.overwrite)
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(model.checkedIndices.prefix(4), id: \.self) { i in
+                        Text(model.fileName(for: i)).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                    }
+                    if model.checkedIndices.count > 4 {
+                        Text("… \(model.checkedIndices.count - 4) more").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            Section("Loudness correction") {
+                Picker("Mode", selection: $model.correctionMode) {
+                    ForEach(CorrectionMode.allCases) { Text($0.label).tag($0) }
+                }
+                Text(model.correctionMode.help).font(.caption).foregroundStyle(.secondary)
+                if model.correctionMode != .none {
+                    LabeledContent("Target") { dbField($model.correctionTarget, unit: "LUFS") }
+                    LabeledContent("TP ceiling") { dbField($model.correctionCeiling, unit: "dBTP") }
+                    if model.correctionTarget != model.profile.integrated || model.correctionCeiling != model.profile.maxTruePeak {
+                        Button("Use \(model.profile.name) (\(Fmt.num(model.profile.integrated)) / \(Fmt.num(model.profile.maxTruePeak)))") {
+                            model.resetCorrectionToProfile()
+                        }
+                        .buttonStyle(.link).font(.caption)
+                    }
+                    Toggle("Common gain (keep balance between parts)", isOn: $model.commonGain)
+                    planSummary
+                }
+            }
+
+            Section {
+                if model.isExporting {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text("Exporting…")
+                        Spacer()
+                        Button("Cancel") { model.cancelExport() }
+                    }
+                } else {
+                    Button {
+                        model.startExport()
+                    } label: {
+                        Label("Export \(model.checked.count) part\(model.checked.count == 1 ? "" : "s")", systemImage: "square.and.arrow.up")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.large)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.analysis == nil || model.checked.isEmpty
+                              || (model.settings.format == .mp3 && mp3Encoder == nil))
+                    if !model.exportResults.isEmpty {
+                        Button("Show last export results") { model.showExportResults = true }.buttonStyle(.link)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .disabled(model.analysis == nil)
+    }
+
+    // MARK: helpers
+
+    private var sourceBitsLabel: String {
+        guard let a = model.analysis else { return "—" }
+        if a.isFloat { return model.settings.format == .flac ? "24-bit" : "32-bit float" }
+        return "\(min(a.bitDepth, 24))-bit"
+    }
+
+    private var bitBinding: Binding<Int> {
+        Binding(get: { model.keepSourceBits ? 0 : model.settings.bitDepth },
+                set: { v in
+                    if v == 0 { model.keepSourceBits = true } else { model.keepSourceBits = false; model.settings.bitDepth = v }
+                })
+    }
+
+    private var rateBinding: Binding<Double> {
+        Binding(get: { model.settings.sampleRate ?? 0 },
+                set: { model.settings.sampleRate = $0 == 0 ? nil : $0 })
+    }
+
+    private func msField(_ value: Binding<Double>) -> some View {
+        HStack(spacing: 4) {
+            TextField("", value: value, format: .number.precision(.fractionLength(0)))
+                .frame(width: 70).multilineTextAlignment(.trailing)
+            Stepper("", value: value, in: 0...60_000, step: 100).labelsHidden()
+            Text("ms").foregroundStyle(.secondary)
+        }
+    }
+
+    private func dbField(_ value: Binding<Double>, unit: String) -> some View {
+        HStack(spacing: 4) {
+            TextField("", value: value, format: .number.precision(.fractionLength(1)))
+                .frame(width: 60).multilineTextAlignment(.trailing)
+            Stepper("", value: value, in: -60...0, step: 0.5).labelsHidden()
+            Text(unit).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var planSummary: some View {
+        let plans = model.plans
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(model.checkedIndices, id: \.self) { i in
+                if let p = plans[i], let fix = p.plan {
+                    HStack(spacing: 4) {
+                        Circle().fill(Palette.track(i)).frame(width: 6, height: 6)
+                        Text("\(i + 1).").foregroundStyle(.secondary)
+                        Text("\(Fmt.num(model.result(i)?.integrated)) → \(Fmt.num(fix.predictedLoudness))")
+                        Spacer()
+                        Text(Fmt.db(fix.gainDB, signed: true))
+                        if p.correction.limiterCeilingDB != nil && fix.overCeilingDB > 0.05 {
+                            Text("lim \(Fmt.num(fix.overCeilingDB))").foregroundStyle(fix.overCeilingDB > 3 ? .orange : .secondary)
+                        }
+                    }
+                    .font(.caption.monospacedDigit())
+                }
+            }
+        }
+    }
+}
+
+struct ExportResultsSheet: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            let failed = model.exportResults.filter { $0.error != nil }.count
+            Text(failed == 0 ? "Exported \(model.exportResults.count) file\(model.exportResults.count == 1 ? "" : "s")"
+                             : "\(failed) of \(model.exportResults.count) exports failed")
+                .font(.title3.weight(.semibold))
+            if let f = model.resolvedOutputFolder {
+                Text(f.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
+                GridRow {
+                    Text("File"); Text("I (LUFS)"); Text("TP (dBTP)"); Text("Gain"); Text("Limiter")
+                }
+                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                ForEach(model.exportResults) { r in
+                    GridRow {
+                        HStack(spacing: 6) {
+                            Image(systemName: r.error == nil ? "checkmark.circle.fill" : "xmark.octagon.fill")
+                                .foregroundStyle(r.error == nil ? .green : .red)
+                            Text(r.fileName).lineLimit(1)
+                        }
+                        if let e = r.error {
+                            Text(e).foregroundStyle(.red).gridCellColumns(4).lineLimit(3)
+                        } else {
+                            Text(Fmt.num(r.integrated))
+                            Text(Fmt.num(r.truePeak))
+                            Text(Fmt.db(r.gainDB, signed: true))
+                            Text(r.limiterDB > 0.05 ? "−\(Fmt.num(r.limiterDB)) dB" : "—")
+                        }
+                    }
+                    .font(.callout.monospacedDigit())
+                }
+            }
+            Text("Loudness and true peak are measured on the written files.").font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("Show in Finder") { model.revealOutput() }
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 620)
+    }
+}
