@@ -113,6 +113,11 @@ struct TimelineView: View {
             }
             .onDisappear { removeMonitor() }
             .onChange(of: a.url) { vp.reset(duration: a.duration) }
+            .onChange(of: model.zoomToken) {
+                if let i = model.zoomPart, a.parts.indices.contains(i) {
+                    vp.show(a.parts[i].start(a.sampleRate), a.parts[i].end(a.sampleRate))
+                }
+            }
         }
     }
 

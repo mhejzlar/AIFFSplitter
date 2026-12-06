@@ -212,8 +212,18 @@ struct ExportPanel: View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(model.checkedIndices, id: \.self) { i in
                 HStack(spacing: 6) {
-                    NeedDot(advice: model.advice(i))
-                    Text("\(i + 1). \(model.parts[i].name)").lineLimit(1).truncationMode(.tail)
+                    Button {
+                        model.showPart(i)
+                    } label: {
+                        HStack(spacing: 6) {
+                            NeedDot(advice: model.advice(i))
+                            Text("\(i + 1). \(model.parts[i].name)").lineLimit(1).truncationMode(.tail)
+                                .fontWeight(model.focused == i ? .semibold : .regular)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Show this part's details and zoom the timeline to it")
                     Spacer(minLength: 4)
                     Picker("", selection: Binding(get: { model.mode(for: i) }, set: { model.setMode($0, for: i) })) {
                         ForEach(CorrectionMode.allCases) { m in Text(Self.shortLabel(m)).tag(m) }

@@ -174,6 +174,19 @@ final class AppModel: ObservableObject {
                                       ceiling: correctionCeiling, commonGain: false).first
     }
 
+    /// Asks the timeline to zoom to `zoomPart`.
+    @Published var zoomToken = 0
+    var zoomPart: Int?
+
+    /// Opens a part's details in the middle area and zooms the timeline to it.
+    func showPart(_ i: Int) {
+        guard parts.indices.contains(i) else { return }
+        focused = i
+        detailMode = .part
+        zoomPart = i
+        zoomToken += 1
+    }
+
     func mode(for i: Int) -> CorrectionMode { partModes[i] ?? correctionMode }
 
     func setMode(_ m: CorrectionMode, for i: Int) { partModes[i] = m }

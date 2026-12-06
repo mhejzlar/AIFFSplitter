@@ -164,7 +164,10 @@ struct PartsSidebar: View {
     var body: some View {
         VStack(spacing: 0) {
             if let a = model.analysis {
-                List(selection: Binding(get: { model.focused }, set: { model.focused = $0 })) {
+                List(selection: Binding(get: { model.focused }, set: { v in
+                    model.focused = v
+                    if v != nil { model.detailMode = .part }
+                })) {
                     Section {
                         ForEach(a.parts.indices, id: \.self) { i in
                             PartRow(index: i).tag(i)
