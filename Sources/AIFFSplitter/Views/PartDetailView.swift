@@ -67,7 +67,17 @@ struct ExportPlanBox: View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "dial.medium").foregroundStyle(.tint).font(.title3)
             VStack(alignment: .leading, spacing: 4) {
-                if model.correctionMode == .none {
+                HStack(spacing: 8) {
+                    NeedDot(advice: model.advice(index), size: 11)
+                    Text(model.advice(index).map { "\($0.need.label): \($0.reason)" } ?? "")
+                        .font(.callout)
+                    Spacer()
+                    Picker("Correction", selection: Binding(get: { model.mode(for: index) }, set: { model.setMode($0, for: index) })) {
+                        ForEach(CorrectionMode.allCases) { Text($0.label).tag($0) }
+                    }
+                    .frame(width: 280)
+                }
+                if model.mode(for: index) == .none {
                     Text("Export without loudness correction").font(.callout.weight(.semibold))
                     if let i = r?.integrated {
                         let fix = FixPlan.make(integrated: i, truePeak: r?.truePeak ?? -.infinity,
@@ -76,7 +86,7 @@ struct ExportPlanBox: View {
                             .font(.callout).foregroundStyle(.secondary)
                     }
                 } else if let plan = model.plan(for: index), let fix = plan.plan {
-                    Text("On export: \(model.correctionMode.label), \(Fmt.db(fix.gainDB, signed: true))\(model.commonGain && model.checked.contains(index) ? " (common gain)" : "")")
+                    Text("On export: \(model.mode(for: index).label), \(Fmt.db(fix.gainDB, signed: true))\(model.commonGain && model.checked.contains(index) ? " (common gain)" : "")")
                         .font(.callout.weight(.semibold))
                     Text("\(Fmt.lufs(r?.integrated)) → \(Fmt.lufs(fix.predictedLoudness)),  true peak \(Fmt.dbtp(r?.truePeak)) → \(Fmt.dbtp(fix.predictedTruePeak))\(plan.correction.limiterCeilingDB != nil && fix.overCeilingDB > 0 ? ",  limiter ≈ \(Fmt.num(fix.overCeilingDB)) dB" : "")")
                         .font(.callout).foregroundStyle(.secondary).monospacedDigit()

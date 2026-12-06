@@ -7,6 +7,11 @@ struct ExportPanel: View {
     @EnvironmentObject private var model: AppModel
     private let mp3Encoder = PartExporter.mp3EncoderName
     private static let rates: [Double] = [44_100, 48_000, 88_200, 96_000]
+    /// LAME -V presets with typical average bit rates
+    private static let vbrQualities: [(Int, String)] = [
+        (0, "~245 kbps (best)"), (1, "~225 kbps"), (2, "~190 kbps"), (3, "~175 kbps"), (4, "~165 kbps"),
+        (5, "~130 kbps"), (6, "~115 kbps"), (7, "~100 kbps"), (8, "~85 kbps"), (9, "~65 kbps"),
+    ]
 
     var body: some View {
         Form {
@@ -31,8 +36,20 @@ struct ExportPanel: View {
                     }
                 }
                 if model.settings.format == .mp3 {
-                    Picker("Bit rate", selection: $model.settings.mp3Kbps) {
-                        ForEach([320, 256, 192, 128], id: \.self) { Text("\($0) kbps").tag($0) }
+                    Picker("Bit rate", selection: $model.settings.mp3VBR) {
+                        Text("Constant (CBR)").tag(false)
+                        Text("Variable (VBR)").tag(true)
+                    }
+                    if model.settings.mp3VBR {
+                        Picker("VBR quality", selection: $model.settings.mp3VBRQuality) {
+                            ForEach(Self.vbrQualities, id: \.0) { q in Text("V\(q.0) – \(q.1)").tag(q.0) }
+                        }
+                        Text("Same quality for all exported parts. V0 is the highest quality.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Picker("Bit rate (CBR)", selection: $model.settings.mp3Kbps) {
+                            ForEach([320, 256, 192, 128], id: \.self) { Text("\($0) kbps").tag($0) }
+                        }
                     }
                     if mp3Encoder == nil {
                         Text("macOS has no MP3 encoder. Install LAME with Homebrew:  brew install lame")
@@ -101,11 +118,15 @@ struct ExportPanel: View {
             }
 
             Section("Loudness correction") {
-                Picker("Mode", selection: $model.correctionMode) {
+                Picker("All parts", selection: $model.correctionMode) {
                     ForEach(CorrectionMode.allCases) { Text($0.label).tag($0) }
                 }
                 Text(model.correctionMode.help).font(.caption).foregroundStyle(.secondary)
-                if model.correctionMode != .none {
+                Button("Use recommended per part") { model.applyRecommendedModes() }
+                    .buttonStyle(.link).font(.caption)
+                    .help("Green parts: no correction. Orange / red parts: gain, or gain + limiter where the peaks need it.")
+                partModesList
+                if model.correctionMode != .none || model.checkedIndices.contains(where: { model.mode(for: $0) != .none }) {
                     LabeledContent("Target") { dbField($model.correctionTarget, unit: "LUFS") }
                     LabeledContent("TP ceiling") { dbField($model.correctionCeiling, unit: "dBTP") }
                     if model.correctionTarget != model.profile.integrated || model.correctionCeiling != model.profile.maxTruePeak {
@@ -183,6 +204,43 @@ struct ExportPanel: View {
                 .frame(width: 60).multilineTextAlignment(.trailing)
             Stepper("", value: value, in: -60...0, step: 0.5).labelsHidden()
             Text(unit).foregroundStyle(.secondary)
+        }
+    }
+
+    /// One row per checked part: traffic light, name, own correction mode.
+    private var partModesList: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(model.checkedIndices, id: \.self) { i in
+                HStack(spacing: 6) {
+                    NeedDot(advice: model.advice(i))
+                    Text("\(i + 1). \(model.parts[i].name)").lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    Picker("", selection: Binding(get: { model.mode(for: i) }, set: { model.setMode($0, for: i) })) {
+                        ForEach(CorrectionMode.allCases) { m in Text(Self.shortLabel(m)).tag(m) }
+                    }
+                    .labelsHidden()
+                    .frame(width: 118)
+                }
+                .font(.caption)
+            }
+            HStack(spacing: 10) {
+                ForEach([CorrectionNeed.notNeeded, .optional, .recommended], id: \.rawValue) { n in
+                    HStack(spacing: 3) {
+                        Circle().fill(n.color).frame(width: 7, height: 7)
+                        Text(n == .notNeeded ? "not needed" : n == .optional ? "optional" : "recommended")
+                    }
+                }
+            }
+            .font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    private static func shortLabel(_ m: CorrectionMode) -> String {
+        switch m {
+        case .none: return "None"
+        case .gainOnly: return "Gain"
+        case .peakSafe: return "Gain ≤ ceiling"
+        case .limiter: return "Gain + limiter"
         }
     }
 

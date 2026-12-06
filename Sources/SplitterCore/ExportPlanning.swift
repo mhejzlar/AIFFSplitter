@@ -73,31 +73,97 @@ public struct CorrectionPlan: Sendable {
 }
 
 public enum CorrectionPlanner {
-    /// - commonGain: when true, all parts get the same gain (album-style), keeping their relative balance.
+    /// Same mode for every part.
     public static func plan(results: [LoudnessResult], mode: CorrectionMode, target: Double, ceiling: Double,
                             commonGain: Bool) -> [CorrectionPlan] {
-        guard let pm = mode.processingMode else {
-            return results.map { _ in CorrectionPlan(plan: nil, correction: .none) }
-        }
+        plan(results: results, modes: results.map { _ in mode }, target: target, ceiling: ceiling, commonGain: commonGain)
+    }
+
+    /// One mode per part. With `commonGain`, every corrected part gets the same gain (album-style),
+    /// computed from all corrected parts together, which keeps their relative balance.
+    public static func plan(results: [LoudnessResult], modes: [CorrectionMode], target: Double, ceiling: Double,
+                            commonGain: Bool) -> [CorrectionPlan] {
         var albumGain: Double? = nil
-        if commonGain, !results.isEmpty {
-            let album = AlbumLoudness(results: results)
+        var albumPeakSafeGain: Double? = nil
+        let corrected = zip(results, modes).filter { $0.1 != .none }.map(\.0)
+        if commonGain, !corrected.isEmpty {
+            let album = AlbumLoudness(results: corrected)
             if let i = album.integrated {
                 albumGain = target - i
-                if pm == .peakSafe, album.truePeak.isFinite {
-                    albumGain = min(albumGain!, ceiling - album.truePeak)
-                }
+                albumPeakSafeGain = album.truePeak.isFinite ? min(target - i, ceiling - album.truePeak) : target - i
             }
         }
-        return results.map { r in
+        return zip(results, modes).map { r, mode in
+            guard let pm = mode.processingMode else { return CorrectionPlan(plan: nil, correction: .none) }
+            let common = pm == .peakSafe ? albumPeakSafeGain : albumGain
             let p = FixPlan.make(integrated: r.integrated, truePeak: r.truePeak, target: target, ceiling: ceiling,
-                                 mode: pm, albumGainDB: albumGain)
+                                 mode: pm, albumGainDB: common)
             var c = LoudnessCorrection(gainDB: p.gainDB)
             if pm == .limiter, p.useLimiter || r.truePeak + p.gainDB > ceiling - 0.5 { c.limiterCeilingDB = ceiling }
             if pm != .gainOnly { c.enforceCeilingDB = ceiling }
             if !commonGain, r.integrated != nil { c.matchTargetLUFS = target }
             return CorrectionPlan(plan: p, correction: c)
         }
+    }
+}
+
+/// Traffic light: is a loudness correction recommended for this part?
+public enum CorrectionNeed: Int, Comparable, Sendable {
+    case notNeeded = 0      // green
+    case optional = 1       // orange
+    case recommended = 2    // red
+    public static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
+}
+
+public struct CorrectionAdvice: Sendable {
+    public var need: CorrectionNeed
+    public var suggestedMode: CorrectionMode
+    public var reason: String
+}
+
+public enum CorrectionAdvisor {
+    /// - target / ceiling: the correction target; `profile` supplies tolerance and platform behaviour.
+    public static func advise(_ r: LoudnessResult, profile p: TargetProfile, target: Double, ceiling: Double) -> CorrectionAdvice {
+        guard let i = r.integrated else {
+            return CorrectionAdvice(need: .notNeeded, suggestedMode: .none, reason: "No measurable loudness.")
+        }
+        let d = i - target
+        let tpOver = r.truePeak.isFinite && r.truePeak > ceiling + 0.05
+        let tol = p.tolerance
+        // suggested mode: raise with a limiter when the peaks would pass the ceiling, otherwise plain gain
+        let needsLimiter = tpOver || (r.truePeak.isFinite && r.truePeak - d > ceiling)
+        let mode: CorrectionMode = needsLimiter ? .limiter : .gainOnly
+        if abs(d) <= tol && !tpOver {
+            return CorrectionAdvice(need: .notNeeded, suggestedMode: .none,
+                                    reason: "On target (\(Fmt.num(d, signed: true)) LU), true peak \(Fmt.dbtp(r.truePeak)).")
+        }
+        var reasons: [String] = []
+        var need = CorrectionNeed.optional
+        if tpOver {
+            need = .recommended
+            reasons.append("true peak \(Fmt.dbtp(r.truePeak)) above \(Fmt.dbtp(ceiling))")
+        }
+        if abs(d) > tol {
+            let side = d < 0 ? "too quiet" : "too loud"
+            reasons.append("\(Fmt.num(abs(d))) LU \(side)")
+            switch p.normalization {
+            case .deliverySpec:
+                need = .recommended
+            case .downOnly:
+                if d < 0 { need = .recommended }           // the platform will not turn it up
+                else if d > tol + 3 { need = max(need, .optional) }
+            case .upToPeakLimit:
+                if d < 0, let pb = PlatformPlayback.preview(integrated: i, truePeak: r.truePeak, profile: p), pb.limitedByPeak,
+                   target - pb.loudness > tol {
+                    need = .recommended
+                }
+            case .upAndDown:
+                break                                     // the platform normalises both ways
+            }
+            if abs(d) > tol + 3 { need = .recommended }
+        }
+        return CorrectionAdvice(need: need, suggestedMode: mode,
+                                reason: reasons.joined(separator: ", ").prefix(1).uppercased() + reasons.joined(separator: ", ").dropFirst() + ".")
     }
 }
 

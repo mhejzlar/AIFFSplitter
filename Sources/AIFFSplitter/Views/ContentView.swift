@@ -233,6 +233,7 @@ struct PartRow: View {
                     .foregroundStyle(StatusRules.integrated(r?.integrated, model.profile).color == .secondary ? Color.primary : StatusRules.integrated(r?.integrated, model.profile).color)
                 Text("TP \(Fmt.num(r?.truePeak))").font(.caption2).foregroundStyle(.secondary).monospacedDigit()
             }
+            NeedDot(advice: model.advice(index))
             stateIcon
         }
         .padding(.vertical, 2)

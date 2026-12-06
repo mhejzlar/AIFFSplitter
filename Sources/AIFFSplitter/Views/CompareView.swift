@@ -221,7 +221,7 @@ struct CompareTable: View {
         let rows: [Row] = indices.compactMap { i in
             guard let r = model.result(i) else { return nil }
             let recs = Recommendations.make(for: r, profile: p)
-            let g = model.correctionMode == .none ? nil : (plans[i] ?? model.plan(for: i))?.correction.gainDB
+            let g = model.mode(for: i) == .none ? nil : (plans[i] ?? model.plan(for: i))?.correction.gainDB
             return Row(id: i, name: model.parts[i].name, duration: model.parts[i].duration(model.sampleRate),
                        r: r, gain: g, worst: recs.first)
         }

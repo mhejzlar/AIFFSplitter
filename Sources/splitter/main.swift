@@ -355,9 +355,33 @@ func runSplitterTests() -> Bool {
             let o = try PartExporter.run(job("mp3", s, plan.correction))
             ok("MP3 320 via \(o.encoder) with correction", abs((o.measured?.integrated ?? 0) + 14) <= 0.3 && (o.measured?.truePeak ?? 0) <= -0.9,
                "I \(Fmt.num(o.measured?.integrated, 2)), TP \(Fmt.num(o.measured?.truePeak, 2)), passes \(o.passes)")
+            s.mp3VBR = true; s.mp3VBRQuality = 2
+            let v = try PartExporter.run(job("mp3vbr", s))
+            ok("MP3 VBR V2 via \(v.encoder)", (v.measured?.frameCount ?? 0) > part.frameCount - 2400,
+               "\(Fmt.num(Double((try? FileManager.default.attributesOfItem(atPath: v.destination.path)[.size] as? Int) ?? 0) / 1000, 0)) kB")
+            s.mp3VBR = false
         } else {
             print("SKIP  MP3 (no lame/ffmpeg installed)")
         }
+
+        print("\nPer-part correction and advice:")
+        let modes: [CorrectionMode] = [.none, .gainOnly, .none, .limiter]
+        let pp = CorrectionPlanner.plan(results: a.partResults, modes: modes, target: -14, ceiling: -1, commonGain: false)
+        ok("Per-part modes", pp[0].correction.isNone && pp[2].correction.isNone
+           && abs(pp[1].correction.gainDB - 6) < 0.05 && abs(pp[3].correction.gainDB - 4) < 0.05,
+           pp.map { Fmt.num($0.correction.gainDB, 2) }.joined(separator: " / "))
+        let ppc = CorrectionPlanner.plan(results: a.partResults, modes: modes, target: -14, ceiling: -1, commonGain: true)
+        ok("Common gain only over corrected parts", ppc[0].correction.isNone && abs(ppc[1].correction.gainDB - ppc[3].correction.gainDB) < 1e-9)
+        let yt = TargetProfile.defaults[0]   // YouTube music: −14 ±1, turns down only
+        let adv = a.partResults.map { CorrectionAdvisor.advise($0, profile: yt, target: -14, ceiling: -1) }
+        ok("Traffic light: −20 LUFS on YouTube → recommended", adv[1].need == .recommended, adv[1].reason)
+        var onTarget = a.partResults[1]; onTarget.integrated = -14.3; onTarget.truePeak = -2
+        ok("Traffic light: on target → not needed", CorrectionAdvisor.advise(onTarget, profile: yt, target: -14, ceiling: -1).need == .notNeeded)
+        var loud = onTarget; loud.integrated = -12; loud.truePeak = -1.5
+        ok("Traffic light: 2 LU loud on a turn-down platform → optional", CorrectionAdvisor.advise(loud, profile: yt, target: -14, ceiling: -1).need == .optional)
+        var hot = onTarget; hot.truePeak = 0.3
+        let hotAdv = CorrectionAdvisor.advise(hot, profile: yt, target: -14, ceiling: -1)
+        ok("Traffic light: true peak over → recommended, limiter", hotAdv.need == .recommended && hotAdv.suggestedMode == .limiter, hotAdv.reason)
     } catch {
         failures += 1
         print("FAIL  export: \(error.localizedDescription)")

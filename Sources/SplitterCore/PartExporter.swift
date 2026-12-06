@@ -58,6 +58,10 @@ public struct ExportSettings: Sendable, Equatable {
     /// nil = keep the source sample rate
     public var sampleRate: Double? = nil
     public var mp3Kbps: Int = 320
+    /// MP3 variable bit rate (LAME -V); `mp3Kbps` is then ignored.
+    public var mp3VBR: Bool = false
+    /// LAME VBR quality 0 (best, ~245 kbps) … 9 (smallest, ~65 kbps)
+    public var mp3VBRQuality: Int = 0
     public var fadeInMs: Double = 500
     public var fadeOutMs: Double = 1500
     public var fadeCurve: FadeCurve = .sCurve
@@ -254,13 +258,15 @@ public enum PartExporter {
             let r = try render(job, corr, source: source, outRate: outRate, sink: sink, ditherBits: nil,
                                progress: progress, isCancelled: isCancelled)
             let kbps = String(s.mp3Kbps)
+            let vq = String(min(9, max(0, s.mp3VBRQuality)))
             if let lame = externalTool("lame") {
-                try runTool(lame, ["--silent", "-q", "0", "-b", kbps, "--cbr", "--noreplaygain",
+                let rate = s.mp3VBR ? ["-V", vq] : ["-b", kbps, "--cbr"]
+                try runTool(lame, ["--silent", "-q", "0"] + rate + ["--noreplaygain",
                                    "--tt", job.title, temp.path, job.destination.path])
                 return ("LAME", r)
             } else if let ff = externalTool("ffmpeg") {
                 try runTool(ff, ["-hide_banner", "-loglevel", "error", "-y", "-i", temp.path,
-                                 "-c:a", "libmp3lame", "-b:a", "\(kbps)k", "-metadata", "title=\(job.title)",
+                                 "-c:a", "libmp3lame"] + (s.mp3VBR ? ["-q:a", vq] : ["-b:a", "\(kbps)k"]) + ["-metadata", "title=\(job.title)",
                                  job.destination.path])
                 return ("ffmpeg", r)
             }

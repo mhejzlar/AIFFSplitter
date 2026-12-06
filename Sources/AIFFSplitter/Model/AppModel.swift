@@ -82,7 +82,12 @@ final class AppModel: ObservableObject {
     @Published var naming = NamingScheme() { didSet { saveDefaults() } }
     @Published var outputFolder: URL?
     @Published var overwrite = false
-    @Published var correctionMode: CorrectionMode = .none
+    /// Mode for all parts; changing it clears the per-part settings.
+    @Published var correctionMode: CorrectionMode = .none {
+        didSet { if oldValue != correctionMode { partModes = [:] } }
+    }
+    /// Per-part override of the correction mode.
+    @Published var partModes: [Int: CorrectionMode] = [:]
     @Published var correctionTarget: Double = -14
     @Published var correctionCeiling: Double = -1
     @Published var commonGain = false
@@ -156,7 +161,7 @@ final class AppModel: ObservableObject {
         let idx = checkedIndices
         let rs = idx.compactMap { result($0) }
         guard rs.count == idx.count else { return [:] }
-        let p = CorrectionPlanner.plan(results: rs, mode: correctionMode, target: correctionTarget,
+        let p = CorrectionPlanner.plan(results: rs, modes: idx.map { mode(for: $0) }, target: correctionTarget,
                                        ceiling: correctionCeiling, commonGain: commonGain)
         return Dictionary(uniqueKeysWithValues: zip(idx, p))
     }
@@ -165,8 +170,28 @@ final class AppModel: ObservableObject {
     func plan(for i: Int) -> CorrectionPlan? {
         if let p = plans[i] { return p }
         guard let r = result(i) else { return nil }
-        return CorrectionPlanner.plan(results: [r], mode: correctionMode, target: correctionTarget,
+        return CorrectionPlanner.plan(results: [r], mode: mode(for: i), target: correctionTarget,
                                       ceiling: correctionCeiling, commonGain: false).first
+    }
+
+    func mode(for i: Int) -> CorrectionMode { partModes[i] ?? correctionMode }
+
+    func setMode(_ m: CorrectionMode, for i: Int) { partModes[i] = m }
+
+    var hasPartOverrides: Bool { parts.indices.contains { partModes[$0] != nil && partModes[$0] != correctionMode } }
+
+    /// Traffic light for part i against the current correction target.
+    func advice(_ i: Int) -> CorrectionAdvice? {
+        guard let r = result(i) else { return nil }
+        return CorrectionAdvisor.advise(r, profile: profile, target: correctionTarget, ceiling: correctionCeiling)
+    }
+
+    /// Sets each part to the suggested mode (green parts: no correction).
+    func applyRecommendedModes() {
+        for i in parts.indices {
+            guard let a = advice(i) else { continue }
+            partModes[i] = a.need == .notNeeded ? CorrectionMode.none : a.suggestedMode
+        }
     }
 
     func fileName(for i: Int) -> String {
@@ -234,6 +259,7 @@ final class AppModel: ObservableObject {
                 outputFolder = nil
                 exportStates = [:]
                 exportResults = []
+                partModes = [:]
                 player.load(url: a.url)
                 if a.markers.isEmpty {
                     errorMessage = "No markers found in this file – it is treated as one part."
@@ -398,6 +424,8 @@ final class AppModel: ObservableObject {
         if d.object(forKey: "fadeOutMs") != nil { s.fadeOutMs = d.double(forKey: "fadeOutMs") }
         if let c = d.string(forKey: "fadeCurve").flatMap(FadeCurve.init) { s.fadeCurve = c }
         if d.object(forKey: "mp3Kbps") != nil { s.mp3Kbps = d.integer(forKey: "mp3Kbps") }
+        s.mp3VBR = d.bool(forKey: "mp3VBR")
+        if d.object(forKey: "mp3VBRQuality") != nil { s.mp3VBRQuality = d.integer(forKey: "mp3VBRQuality") }
         settings = s
         var n = NamingScheme()
         n.numbered = d.bool(forKey: "numbered")
@@ -414,6 +442,8 @@ final class AppModel: ObservableObject {
         d.set(settings.fadeOutMs, forKey: "fadeOutMs")
         d.set(settings.fadeCurve.rawValue, forKey: "fadeCurve")
         d.set(settings.mp3Kbps, forKey: "mp3Kbps")
+        d.set(settings.mp3VBR, forKey: "mp3VBR")
+        d.set(settings.mp3VBRQuality, forKey: "mp3VBRQuality")
         d.set(naming.numbered, forKey: "numbered")
         d.set(naming.startNumber, forKey: "startNumber")
         d.set(naming.separator, forKey: "separator")
@@ -471,6 +501,34 @@ extension Color {
         let g = Double((value >> 8) & 0xFF) / 255
         let b = Double(value & 0xFF) / 255
         self.init(.sRGB, red: r, green: g, blue: b, opacity: 1)
+    }
+}
+
+extension CorrectionNeed {
+    var color: Color {
+        switch self {
+        case .notNeeded: return .green
+        case .optional: return .orange
+        case .recommended: return .red
+        }
+    }
+    var label: String {
+        switch self {
+        case .notNeeded: return "Correction not needed"
+        case .optional: return "Correction optional"
+        case .recommended: return "Correction recommended"
+        }
+    }
+}
+
+/// Traffic-light dot with the reason as tooltip.
+struct NeedDot: View {
+    let advice: CorrectionAdvice?
+    var size: CGFloat = 9
+    var body: some View {
+        Circle().fill(advice?.need.color ?? .gray.opacity(0.4))
+            .frame(width: size, height: size)
+            .help(advice.map { "\($0.need.label): \($0.reason)" } ?? "")
     }
 }
 
