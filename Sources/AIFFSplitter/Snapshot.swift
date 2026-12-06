@@ -40,6 +40,8 @@ enum Snapshot {
         save(PartDetailView(), "part.png", CGSize(width: 1000, height: 900))
         save(CompareView(), "compare.png", CGSize(width: 1100, height: 900))
         save(SpectrumView(), "spectrum.png", CGSize(width: 1000, height: 600))
+        save(GuideView().padding(20), "guide.png", CGSize(width: 680, height: 820))
+        save(DataSourcesInfo(analysis: a).padding(12), "datasources.png", CGSize(width: 300, height: 260))
         return true
     }
 }

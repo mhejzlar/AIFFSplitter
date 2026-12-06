@@ -47,6 +47,7 @@ struct ContentView: View {
             Text(model.infoMessage ?? "")
         }
         .sheet(isPresented: $model.showExportResults) { ExportResultsSheet() }
+        .sheet(isPresented: $model.showGuide) { GuideSheet() }
         .onAppear(perform: installKeys)
         .navigationTitle(model.analysis?.url.lastPathComponent ?? "AIFF Splitter")
     }
@@ -84,14 +85,23 @@ struct ContentView: View {
                 .clipped()
             }
         } else {
-            VStack(spacing: 14) {
-                Image(systemName: "scissors").font(.system(size: 44)).foregroundStyle(.secondary)
-                Text("Drop an AIFF bounced from Logic Pro here").font(.title3)
-                Text("Markers in the file define the parts. A marker named “end” closes a part; otherwise a part runs to the next marker.")
-                    .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 460)
-                Button("Open AIFF…") { model.openPanel() }.keyboardShortcut("o")
+            ScrollView {
+                VStack(spacing: 22) {
+                    VStack(spacing: 10) {
+                        Image(systemName: "scissors").font(.system(size: 40)).foregroundStyle(.secondary)
+                        Text("Drop an AIFF bounced from Logic Pro here").font(.title3)
+                        Button("Open AIFF…") { model.openPanel() }.keyboardShortcut("o")
+                    }
+                    GroupBox {
+                        GuideView().padding(8)
+                    } label: {
+                        Label("How it works", systemImage: "questionmark.circle")
+                    }
+                    .frame(maxWidth: 640)
+                }
+                .padding(30)
+                .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -205,9 +215,10 @@ struct PartsSidebar: View {
                                 .font(.caption).foregroundStyle(.secondary)
                             Text("Whole file: \(Fmt.lufs(a.whole.integrated)) · TP \(Fmt.dbtp(a.whole.truePeak))")
                                 .font(.caption).foregroundStyle(.secondary)
-                            Text("\(a.markers.count) marker\(a.markers.count == 1 ? "" : "s") (\(a.markers.filter(\.isEnd).count) “end”)")
-                                .font(.caption).foregroundStyle(.secondary)
                         }
+                    }
+                    Section("Data sources") {
+                        DataSourcesInfo(analysis: a)
                     }
                 }
                 .listStyle(.sidebar)
@@ -224,6 +235,48 @@ struct PartsSidebar: View {
     static func khz(_ sr: Double) -> String {
         let k = sr / 1000
         return k == k.rounded() ? "\(Int(k)) kHz" : String(format: "%.1f kHz", k)
+    }
+}
+
+/// Says where the parts and settings come from, and how markers become parts.
+struct DataSourcesInfo: View {
+    @EnvironmentObject private var model: AppModel
+    let analysis: SourceAnalysis
+
+    var body: some View {
+        let a = analysis
+        let ends = a.markers.filter(\.isEnd).count
+        let starts = a.markers.count - ends
+        VStack(alignment: .leading, spacing: 5) {
+            Label {
+                Text(a.markers.isEmpty
+                     ? "No markers in the \(a.formatName) file: the whole file is one part."
+                     : "Parts from \(starts) marker\(starts == 1 ? "" : "s") in the \(a.formatName) file (MARK chunk)\(ends > 0 ? ", \(ends) “end” marker\(ends == 1 ? "" : "s")" : "").")
+            } icon: { Image(systemName: "flag") }
+            Label {
+                if let u = model.settingsSource {
+                    Text("Names, edits and export settings from \(u.lastPathComponent).")
+                        .help(u.path)
+                } else {
+                    Text("No settings file applied. ⌘S saves one next to the AIFF (\(a.url.deletingPathExtension().lastPathComponent).\(SplitterSession.fileExtension)).")
+                }
+            } icon: { Image(systemName: "doc.badge.gearshape") }
+            Button("How it works (⌘?)") { model.showGuide = true }.buttonStyle(.link)
+            DisclosureGroup("How markers become parts") {
+                Text("""
+                • A named marker starts a part. The part runs to the next marker.
+                • A marker named “end” only closes the part before it, so a gap (applause, talking) can be left out. It never starts a part.
+                • Without an “end” marker the part runs to the next named marker; the last part runs to the end of the file.
+                • Logic’s “Timestamp” marker is ignored.
+                • Logic writes its markers into the bounced AIFF; the app reads them from there, nothing else is needed.
+                • Saved settings are matched to parts by marker name, so they survive moved markers after a new bounce.
+                """)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 2)
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
     }
 }
 

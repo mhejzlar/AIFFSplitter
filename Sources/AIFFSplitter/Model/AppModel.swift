@@ -67,6 +67,9 @@ final class AppModel: ObservableObject {
     @Published var loadProgress: Double = 0
     @Published var errorMessage: String?
     @Published var infoMessage: String?
+    /// Settings file the current part names / edits / export settings came from (nil = defaults).
+    @Published var settingsSource: URL?
+    @Published var showGuide = false
 
     // selection
     @Published var checked: Set<Int> = []         // parts to export / compare
@@ -227,6 +230,7 @@ final class AppModel: ObservableObject {
         }
         do {
             try s.write(to: url)
+            settingsSource = url
             infoMessage = "Settings saved to \(url.lastPathComponent). After a new bounce from Logic, open the AIFF again: part names, region edits, checks, loudness correction and export settings are applied to the parts with the same marker names."
         } catch {
             errorMessage = "Could not save settings: \(error.localizedDescription)"
@@ -293,6 +297,7 @@ final class AppModel: ObservableObject {
             }
         }
         checked = newChecked
+        if !quiet { settingsSource = source }
         var lines = ["Applied \(source.lastPathComponent) to \(matched.count) of \(a.parts.count) part\(a.parts.count == 1 ? "" : "s")."]
         let fresh = a.parts.indices.filter { matched[$0] == nil }.map { "“\(originalParts[$0].name)”" }
         if !fresh.isEmpty { lines.append("New parts (default settings): \(fresh.joined(separator: ", ")).") }
@@ -509,6 +514,7 @@ final class AppModel: ObservableObject {
             loadingURL = nil
             switch result {
             case .success(let a):
+                if session == nil { settingsSource = nil }
                 analysis = a
                 originalParts = a.parts
                 regionsUnlocked = false

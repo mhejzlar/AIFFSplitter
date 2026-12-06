@@ -73,6 +73,10 @@ struct AppCommands: Commands {
                 .keyboardShortcut("e")
                 .disabled(model.analysis == nil || model.checked.isEmpty || model.isExporting)
         }
+        CommandGroup(replacing: .help) {
+            Button("How AIFF Splitter Works") { model.showGuide = true }
+                .keyboardShortcut("?", modifiers: .command)
+        }
         CommandMenu("Parts") {
             Button("Play / Pause (Space)") { model.togglePlay() }
                 .disabled(model.analysis == nil)
