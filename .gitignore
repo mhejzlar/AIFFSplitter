@@ -3,3 +3,10 @@ build/
 .swiftpm/
 *.xcodeproj
 .DS_Store
+*.log
+*.aiffsplitter.json
+*.aif
+*.aiff
+*.wav
+*.flac
+*.mp3
