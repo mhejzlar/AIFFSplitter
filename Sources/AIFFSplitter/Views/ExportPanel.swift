@@ -142,12 +142,7 @@ struct ExportPanel: View {
 
             Section {
                 if model.isExporting {
-                    HStack {
-                        ProgressView().controlSize(.small)
-                        Text("Exporting…")
-                        Spacer()
-                        Button("Cancel") { model.cancelExport() }
-                    }
+                    ExportStatusView()
                 } else {
                     Button {
                         model.startExport()
@@ -239,6 +234,11 @@ struct ExportPanel: View {
                     .frame(width: 118)
                 }
                 .font(.caption)
+                let tags = model.processingTags(for: i)
+                Text(tags.isEmpty ? "no processing" : tags.joined(separator: " · "))
+                    .font(.caption2).foregroundStyle(tags.isEmpty ? .tertiary : .secondary)
+                    .lineLimit(2)
+                    .padding(.leading, 15)
             }
             HStack(spacing: 10) {
                 ForEach([CorrectionNeed.notNeeded, .optional, .recommended], id: \.rawValue) { n in
@@ -284,6 +284,38 @@ struct ExportPanel: View {
     }
 }
 
+struct ExportStatusView: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        let p = model.exportProgress
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Part \(p.partPosition) of \(p.partCount)").font(.callout.weight(.semibold))
+                Spacer()
+                Button("Cancel") { model.cancelExport() }
+            }
+            Text(p.partName).lineLimit(1).truncationMode(.middle)
+            Text(p.stage).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            ProgressView(value: p.fraction)
+            SwiftUI.TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                let elapsed = ctx.date.timeIntervalSince(p.start)
+                HStack {
+                    Text("Elapsed \(Self.clock(elapsed))")
+                    Spacer()
+                    Text(p.remaining(now: ctx.date).map { "Remaining ≈ \(Self.clock($0))" } ?? "Estimating…")
+                }
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    static func clock(_ s: Double) -> String {
+        let t = Int(s.rounded())
+        return t >= 3600 ? String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60) : String(format: "%d:%02d", t / 60, t % 60)
+    }
+}
+
 struct ExportResultsSheet: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -297,9 +329,10 @@ struct ExportResultsSheet: View {
             if let f = model.resolvedOutputFolder {
                 Text(f.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             }
+            Text("Total time \(ExportStatusView.clock(model.exportTotalSeconds))").font(.caption).foregroundStyle(.secondary)
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
                 GridRow {
-                    Text("File"); Text("I (LUFS)"); Text("TP (dBTP)"); Text("Gain"); Text("Limiter")
+                    Text("File"); Text("I (LUFS)"); Text("TP (dBTP)"); Text("Gain"); Text("Limiter"); Text("Processing"); Text("Time")
                 }
                 .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 ForEach(model.exportResults) { r in
@@ -310,12 +343,20 @@ struct ExportResultsSheet: View {
                             Text(r.fileName).lineLimit(1)
                         }
                         if let e = r.error {
-                            Text(e).foregroundStyle(.red).gridCellColumns(4).lineLimit(3)
+                            Text(e).foregroundStyle(.red).gridCellColumns(6).lineLimit(3)
                         } else {
                             Text(Fmt.num(r.integrated))
                             Text(Fmt.num(r.truePeak))
                             Text(Fmt.db(r.gainDB, signed: true))
                             Text(r.limiterDB > 0.05 ? "−\(Fmt.num(r.limiterDB)) dB" : "—")
+                            HStack(spacing: 4) {
+                                Image(systemName: r.processing.isEmpty ? "circle" : "wand.and.stars")
+                                    .foregroundStyle(r.processing.isEmpty ? Color.secondary : Color.orange)
+                                Text(r.processing.isEmpty ? "none (plain copy)" : r.processing.joined(separator: " · "))
+                                    .font(.caption).lineLimit(2)
+                            }
+                            .frame(maxWidth: 320, alignment: .leading)
+                            Text(ExportStatusView.clock(r.seconds)).font(.caption)
                         }
                     }
                     .font(.callout.monospacedDigit())
@@ -329,6 +370,6 @@ struct ExportResultsSheet: View {
             }
         }
         .padding(20)
-        .frame(minWidth: 620)
+        .frame(minWidth: 880)
     }
 }

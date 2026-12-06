@@ -462,7 +462,8 @@ func runExport(_ args: [String]) throws {
         let p = a.parts[idx]
         let dst = outDir.appendingPathComponent(naming.fileName(index: k, name: p.name, ext: s.format.fileExtension))
         let o = try PartExporter.run(PartExportJob(source: url, startFrame: p.startFrame, endFrame: p.endFrame,
-                                                   destination: dst, title: p.name, settings: s, correction: plans[k].correction))
+                                                   destination: dst, title: p.name, settings: s, correction: plans[k].correction),
+                                     stage: { print("  · \($0)") })
         print("✓ \(dst.lastPathComponent)  I \(Fmt.num(o.measured?.integrated))  TP \(Fmt.num(o.measured?.truePeak))  gain \(Fmt.num(o.finalGainDB, signed: true)) dB")
     }
 }

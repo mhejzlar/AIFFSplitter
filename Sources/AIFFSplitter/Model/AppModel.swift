@@ -37,6 +37,24 @@ struct ExportResultRow: Identifiable {
     let gainDB: Double
     let limiterDB: Double
     let error: String?
+    var processing: [String] = []
+    var seconds: Double = 0
+}
+
+/// Live export status for the panel.
+struct ExportProgress {
+    var start = Date()
+    var partPosition = 0          // 1-based among the exported parts
+    var partCount = 0
+    var partName = ""
+    var stage = ""
+    var fraction = 0.0            // overall 0…1 (by audio duration)
+
+    func remaining(now: Date) -> Double? {
+        guard fraction > 0.03 else { return nil }
+        let e = now.timeIntervalSince(start)
+        return e * (1 - fraction) / fraction
+    }
 }
 
 @MainActor
@@ -95,6 +113,7 @@ final class AppModel: ObservableObject {
     @Published var exportStates: [Int: PartExportState] = [:]
     @Published var exportResults: [ExportResultRow] = []
     @Published var isExporting = false
+    @Published var exportProgress = ExportProgress()
     @Published var showExportResults = false
     private var exportTask: Task<Void, Never>?
     private var loadTask: Task<Void, Never>?
@@ -590,39 +609,63 @@ final class AppModel: ObservableObject {
         }
         isExporting = true
         exportResults = []
+        let durations = jobs.map { Double($0.1.endFrame - $0.1.startFrame) / a.sampleRate }
+        let totalDuration = max(durations.reduce(0, +), 0.001)
+        exportProgress = ExportProgress(start: Date(), partPosition: 0, partCount: jobs.count, partName: "", stage: "Starting", fraction: 0)
+        let plannedTags = Dictionary(uniqueKeysWithValues: indices.map { ($0, processingTags(for: $0, includeCorrection: false)) })
         exportStates = Dictionary(uniqueKeysWithValues: indices.map { ($0, .waiting) })
         let flag = CancelFlag()
         exportCancel = flag
         exportTask = Task {
             var rows: [ExportResultRow] = []
-            for (i, job) in jobs {
+            var doneDuration = 0.0
+            for (k, (i, job)) in jobs.enumerated() {
                 if flag.cancelled { break }
                 exportStates[i] = .running(0)
+                exportProgress.partPosition = k + 1
+                exportProgress.partName = job.title
+                exportProgress.stage = "Preparing"
+                let partStart = Date()
+                let done = doneDuration, dur = durations[k]
                 let progressBox = ProgressBox()
                 let r: Result<PartExportOutcome, Error> = await Task.detached(priority: .userInitiated) {
                     do {
                         return .success(try PartExporter.run(job, progress: { p in
                             if progressBox.shouldReport(p) {
                                 Task { @MainActor [weak self] in
-                                    if case .running = self?.exportStates[i] { self?.exportStates[i] = .running(p) }
+                                    guard let self else { return }
+                                    if case .running = self.exportStates[i] { self.exportStates[i] = .running(p) }
+                                    let f = (done + dur * p) / totalDuration
+                                    if f > self.exportProgress.fraction { self.exportProgress.fraction = min(1, f) }
                                 }
                             }
-                        }, isCancelled: { flag.cancelled }))
+                        }, isCancelled: { flag.cancelled }, stage: { text in
+                            Task { @MainActor [weak self] in self?.exportProgress.stage = text }
+                        }))
                     } catch { return .failure(error) }
                 }.value
                 switch r {
                 case .success(let o):
                     exportStates[i] = .done(o.destination.lastPathComponent)
+                    var tags = plannedTags[i] ?? []
+                    if abs(o.finalGainDB) > 0.05 { tags.append("gain \(Fmt.db(o.finalGainDB, signed: true))") }
+                    if o.limiterMaxReductionDB > 0.05 { tags.append("limiter −\(Fmt.num(o.limiterMaxReductionDB)) dB") }
+                    if o.passes > 1 { tags.append("\(o.passes) passes") }
+                    if job.settings.format != .wav { tags.append("encoder \(o.encoder)") }
                     rows.append(ExportResultRow(id: i, fileName: o.destination.lastPathComponent, url: o.destination,
                                                 integrated: o.measured?.integrated, truePeak: o.measured?.truePeak,
-                                                gainDB: o.finalGainDB, limiterDB: o.limiterMaxReductionDB, error: nil))
+                                                gainDB: o.finalGainDB, limiterDB: o.limiterMaxReductionDB, error: nil,
+                                                processing: tags, seconds: Date().timeIntervalSince(partStart)))
                 case .failure(let e):
                     exportStates[i] = .failed(e.localizedDescription)
                     rows.append(ExportResultRow(id: i, fileName: job.destination.lastPathComponent, url: nil,
                                                 integrated: nil, truePeak: nil, gainDB: 0, limiterDB: 0,
                                                 error: e.localizedDescription))
                 }
+                doneDuration += dur
+                exportProgress.fraction = max(exportProgress.fraction, doneDuration / totalDuration)
             }
+            exportTotalSeconds = Date().timeIntervalSince(exportProgress.start)
             exportResults = rows
             isExporting = false
             showExportResults = true
@@ -630,6 +673,41 @@ final class AppModel: ObservableObject {
     }
 
     private var exportCancel = CancelFlag()
+    @Published var exportTotalSeconds: Double = 0
+
+    /// What the export will do to part i (shown before and after the export).
+    func processingTags(for i: Int, includeCorrection: Bool = true) -> [String] {
+        guard let a = analysis, parts.indices.contains(i) else { return [] }
+        let s = effectiveSettings
+        var t: [String] = []
+        if originalParts.indices.contains(i) {
+            let o = originalParts[i], p = parts[i]
+            if o.startFrame != p.startFrame || o.endFrame != p.endFrame { t.append("edited region") }
+            if o.name != p.name { t.append("renamed") }
+        }
+        if s.fadeInMs > 0 || s.fadeOutMs > 0 {
+            t.append("fade \(Int(s.fadeInMs)) / \(Int(s.fadeOutMs)) ms")
+        }
+        if includeCorrection, let plan = plan(for: i), let fix = plan.plan, mode(for: i) != .none {
+            t.append("gain \(Fmt.db(fix.gainDB, signed: true))")
+            if plan.correction.limiterCeilingDB != nil && fix.overCeilingDB > 0.05 { t.append("limiter ≈\(Fmt.num(fix.overCeilingDB)) dB") }
+        }
+        let outRate = outputSampleRate
+        if abs(outRate - a.sampleRate) > 0.5 {
+            t.append("resample \(PartsSidebar.khz(a.sampleRate)) → \(PartsSidebar.khz(outRate))")
+        }
+        switch s.format {
+        case .mp3:
+            t.append(s.mp3VBR ? "MP3 VBR V\(s.mp3VBRQuality)" : "MP3 \(s.mp3Kbps) kbps")
+        case .flac, .wav:
+            let srcBits = a.isFloat ? 32 : a.bitDepth
+            if s.bitDepth != srcBits {
+                t.append("\(srcBits == 32 && a.isFloat ? "32f" : "\(srcBits)")→\(s.bitDepth == 32 ? "32f" : "\(s.bitDepth)")-bit\(s.bitDepth == 16 && s.dither ? " + dither" : "")")
+            }
+            if s.format == .flac { t.append("FLAC") }
+        }
+        return t
+    }
 
     func cancelExport() { exportCancel.cancelled = true }
 

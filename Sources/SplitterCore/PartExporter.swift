@@ -175,11 +175,14 @@ public enum PartExporter {
 
     /// Renders the job; with `matchTargetLUFS` / `enforceCeilingDB` it measures the written file and
     /// re-renders with a corrected gain / limiter ceiling (up to 3 passes).
+    /// - stage: short description of the current step (processing, encoding, measuring…)
     public static func run(_ job: PartExportJob, progress: ((Double) -> Void)? = nil,
-                           isCancelled: (() -> Bool)? = nil) throws -> PartExportOutcome {
+                           isCancelled: (() -> Bool)? = nil,
+                           stage: ((String) -> Void)? = nil) throws -> PartExportOutcome {
         var corr = job.correction
-        var (encoder, reduction) = try renderOnce(job, corr, progress: progress, isCancelled: isCancelled)
         var passes = 1
+        var (encoder, reduction) = try renderOnce(job, corr, pass: passes, progress: progress, isCancelled: isCancelled, stage: stage)
+        stage?("Measuring the written file")
         var measured = try? SourceAnalyzer.measure(url: job.destination)
         let wants = corr.matchTargetLUFS != nil || corr.enforceCeilingDB != nil
         while wants, passes < 3, let m = measured {
@@ -195,16 +198,18 @@ public enum PartExporter {
                 changed = true
             }
             guard changed else { break }
-            (encoder, reduction) = try renderOnce(job, corr, progress: progress, isCancelled: isCancelled)
             passes += 1
+            (encoder, reduction) = try renderOnce(job, corr, pass: passes, progress: progress, isCancelled: isCancelled, stage: stage)
+            stage?("Measuring the written file (pass \(passes))")
             measured = try? SourceAnalyzer.measure(url: job.destination)
         }
         return PartExportOutcome(destination: job.destination, encoder: encoder, passes: passes,
                                  finalGainDB: corr.gainDB, limiterMaxReductionDB: reduction, measured: measured)
     }
 
-    private static func renderOnce(_ job: PartExportJob, _ corr: LoudnessCorrection,
-                                   progress: ((Double) -> Void)?, isCancelled: (() -> Bool)?) throws -> (String, Double) {
+    private static func renderOnce(_ job: PartExportJob, _ corr: LoudnessCorrection, pass: Int,
+                                   progress: ((Double) -> Void)?, isCancelled: (() -> Bool)?,
+                                   stage: ((String) -> Void)?) throws -> (String, Double) {
         let fm = FileManager.default
         let s = job.settings
         if s.format == .mp3, mp3EncoderName == nil { throw ExportError.noMP3Encoder }
@@ -215,6 +220,14 @@ public enum PartExporter {
         let srcFormat = source.processingFormat
         let channels = Int(srcFormat.channelCount)
         let outRate = effectiveSampleRate(s, sourceRate: srcFormat.sampleRate)
+        // describe the processing step
+        var steps: [String] = []
+        if abs(corr.gainDB) > 0.005 { steps.append("gain \(Fmt.db(corr.gainDB, signed: true))") }
+        if corr.limiterCeilingDB != nil { steps.append("true-peak limiter") }
+        if s.fadeInMs > 0 || s.fadeOutMs > 0 { steps.append("fades") }
+        if abs(outRate - srcFormat.sampleRate) > 0.5 { steps.append("resampling to \(Fmt.num(outRate / 1000, outRate.truncatingRemainder(dividingBy: 1000) == 0 ? 0 : 1)) kHz") }
+        let passNote = pass > 1 ? " – correction pass \(pass)" : ""
+        stage?((steps.isEmpty ? "Copying audio" : "Processing: " + steps.joined(separator: ", ")) + passNote)
 
         switch s.format {
         case .wav:
@@ -242,9 +255,11 @@ public enum PartExporter {
                 let r = try render(job, corr, source: source, outRate: outRate, sink: sink, ditherBits: bits == 16 && s.dither ? 16 : nil,
                                    progress: progress, isCancelled: isCancelled)
                 if let flac = externalTool("flac") {
+                    stage?("Encoding FLAC (flac)")
                     try runTool(flac, ["--silent", "--best", "-f", "-o", job.destination.path, temp.path])
                     return ("flac", r)
                 } else if let ff = externalTool("ffmpeg") {
+                    stage?("Encoding FLAC (ffmpeg)")
                     try runTool(ff, ["-hide_banner", "-loglevel", "error", "-y", "-i", temp.path,
                                      "-c:a", "flac", "-compression_level", "8", job.destination.path])
                     return ("ffmpeg", r)
@@ -259,12 +274,15 @@ public enum PartExporter {
                                progress: progress, isCancelled: isCancelled)
             let kbps = String(s.mp3Kbps)
             let vq = String(min(9, max(0, s.mp3VBRQuality)))
+            let mp3Desc = s.mp3VBR ? "VBR V\(vq)" : "\(kbps) kbps"
             if let lame = externalTool("lame") {
+                stage?("Encoding MP3 \(mp3Desc) (LAME)")
                 let rate = s.mp3VBR ? ["-V", vq] : ["-b", kbps, "--cbr"]
                 try runTool(lame, ["--silent", "-q", "0"] + rate + ["--noreplaygain",
                                    "--tt", job.title, temp.path, job.destination.path])
                 return ("LAME", r)
             } else if let ff = externalTool("ffmpeg") {
+                stage?("Encoding MP3 \(mp3Desc) (ffmpeg)")
                 try runTool(ff, ["-hide_banner", "-loglevel", "error", "-y", "-i", temp.path,
                                  "-c:a", "libmp3lame"] + (s.mp3VBR ? ["-q:a", vq] : ["-b:a", "\(kbps)k"]) + ["-metadata", "title=\(job.title)",
                                  job.destination.path])
