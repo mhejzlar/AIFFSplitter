@@ -101,6 +101,12 @@ struct ContentView: View {
             }
             .help("Play / pause (Space)")
             .disabled(model.analysis == nil)
+            Button {
+                let f = model.focused.flatMap { model.parts.indices.contains($0) ? model.parts[$0].start(model.sampleRate) : nil }
+                player.stop(at: f ?? 0)
+            } label: { Label("Stop", systemImage: "stop.fill") }
+            .help("Stop and return to the start of the focused part")
+            .disabled(model.analysis == nil || (!player.isPlaying && player.position == 0))
             Text(Fmt.time(player.position)).monospacedDigit().foregroundStyle(.secondary).frame(width: 56)
             Toggle(isOn: $model.previewAsExported) {
                 Label("Preview fades", systemImage: "waveform.path.ecg.rectangle")

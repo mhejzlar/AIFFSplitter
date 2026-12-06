@@ -18,7 +18,7 @@ struct PartDetailView: View {
                         Text("\(Fmt.time(p.start(model.sampleRate))) – \(Fmt.time(p.end(model.sampleRate)))")
                             .foregroundStyle(.secondary).monospacedDigit()
                         Spacer()
-                        Button { model.playPart(i) } label: { Label("Play part", systemImage: "play.fill") }
+                        PartTransport(index: i)
                     }
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
                         StatTile(title: "Integrated", value: Fmt.num(r.integrated), unit: "LUFS",
@@ -53,6 +53,31 @@ struct PartDetailView: View {
             Text("Select a part in the list or on the timeline.")
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+/// Play part → Pause while playing (resume when paused), plus Stop back to the part start.
+struct PartTransport: View {
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var player: PlayerEngine
+    let index: Int
+
+    var body: some View {
+        let p = model.parts[index]
+        let start = p.start(model.sampleRate), end = p.end(model.sampleRate)
+        let inPart = player.position > start + 0.01 && player.position < end - 0.05
+        HStack(spacing: 6) {
+            if player.isPlaying && inPart {
+                Button { player.pause() } label: { Label("Pause", systemImage: "pause.fill") }
+            } else if inPart {
+                Button { model.playPart(index, from: player.position) } label: { Label("Resume", systemImage: "play.fill") }
+            } else {
+                Button { model.playPart(index) } label: { Label("Play part", systemImage: "play.fill") }
+            }
+            if inPart || player.isPlaying {
+                Button { player.stop(at: start) } label: { Label("Stop", systemImage: "stop.fill") }
+            }
         }
     }
 }

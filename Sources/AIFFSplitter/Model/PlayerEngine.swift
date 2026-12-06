@@ -161,9 +161,14 @@ final class PlayerEngine: ObservableObject {
     }
 
     func stop() {
+        stop(at: 0)
+    }
+
+    /// Stops and puts the playhead at `t`.
+    func stop(at t: Double) {
         stopNode()
         preview = nil
-        position = 0
+        position = min(max(0, t), duration)
         stopAt = nil
     }
 
