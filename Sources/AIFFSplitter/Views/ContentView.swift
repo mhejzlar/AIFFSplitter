@@ -173,6 +173,7 @@ struct PartsSidebar: View {
                             PartRow(index: i).tag(i)
                                 .contextMenu {
                                     Button("Play Part") { model.playPart(i) }
+                                    Button("Rename…") { model.promptRename(i) }
                                     Button(model.checked.contains(i) ? "Don't Export" : "Export") { toggle(i) }
                                     Button("Use as Spectrum Reference") { model.referencePart = i }
                                 }

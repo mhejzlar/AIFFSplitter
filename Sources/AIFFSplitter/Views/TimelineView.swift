@@ -148,15 +148,15 @@ struct TimelineView: View {
                     .foregroundStyle(model.regionsUnlocked ? Color.orange : Color.secondary)
             }
             .buttonStyle(.borderless)
-            .help(model.regionsUnlocked ? "Regions unlocked – drag part edges on the timeline (snaps to markers; hold ⌥ to move freely). Click to lock."
+            .help(model.regionsUnlocked ? "Regions unlocked – drag part edges on the timeline (snaps to markers; hold ⌥ to move freely), double-click a part name to rename it. Click to lock."
                                         : "Regions locked – click to edit part start / end by dragging")
             if model.regionsUnlocked {
-                Text("Drag part edges").font(.caption).foregroundStyle(.orange)
+                Text("Drag edges · double-click name to rename").font(.caption).foregroundStyle(.orange)
             }
             if model.hasEditedRegions {
                 Button("Reset regions") { model.resetRegions() }
                     .buttonStyle(.link).font(.caption)
-                    .help("Restore the regions defined by the markers")
+                    .help("Restore the regions and names defined by the markers")
             }
             Spacer()
             Text("\(Fmt.time(vp.start)) – \(Fmt.time(vp.end))")
@@ -222,6 +222,10 @@ struct TimelineView: View {
         let inStrip = p.y >= TimelineLayout.ruler && p.y < TimelineLayout.ruler + TimelineLayout.strip
         if let i = model.partIndex(at: t) {
             if inStrip || doubleClick { model.focused = i }
+            if doubleClick && inStrip && model.regionsUnlocked {
+                model.promptRename(i)
+                return
+            }
             if doubleClick {
                 vp.show(a.parts[i].start(a.sampleRate), a.parts[i].end(a.sampleRate))
                 return

@@ -185,6 +185,42 @@ final class AppModel: ObservableObject {
     func isEdited(_ i: Int) -> Bool {
         guard originalParts.indices.contains(i), parts.indices.contains(i) else { return false }
         return originalParts[i].startFrame != parts[i].startFrame || originalParts[i].endFrame != parts[i].endFrame
+            || originalParts[i].name != parts[i].name
+    }
+
+    private func rangeEdited(_ i: Int) -> Bool {
+        originalParts.indices.contains(i) && parts.indices.contains(i)
+            && (originalParts[i].startFrame != parts[i].startFrame || originalParts[i].endFrame != parts[i].endFrame)
+    }
+
+    /// Asks for a new name (used for the timeline label and the export file name).
+    func promptRename(_ i: Int) {
+        guard parts.indices.contains(i) else { return }
+        let alert = NSAlert()
+        alert.messageText = "Rename part \(i + 1)"
+        alert.informativeText = "The name is used on the timeline and for the exported file name. The marker in the AIFF file is not changed."
+        let field = NSTextField(string: parts[i].name)
+        field.frame = NSRect(x: 0, y: 0, width: 320, height: 24)
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        if originalParts.indices.contains(i), originalParts[i].name != parts[i].name {
+            alert.addButton(withTitle: "Use Marker Name")
+        }
+        alert.window.initialFirstResponder = field
+        let r = alert.runModal()
+        if r == .alertFirstButtonReturn {
+            renamePart(i, field.stringValue)
+        } else if r == .alertThirdButtonReturn {
+            renamePart(i, originalParts[i].name)
+        }
+    }
+
+    func renamePart(_ i: Int, _ name: String) {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !n.isEmpty, var a = analysis, a.parts.indices.contains(i) else { return }
+        a.parts[i].name = n
+        analysis = a
     }
 
     var hasEditedRegions: Bool { parts.indices.contains { isEdited($0) } }
@@ -217,7 +253,7 @@ final class AppModel: ObservableObject {
 
     func resetRegions() {
         guard var a = analysis, originalParts.count == a.parts.count else { return }
-        let edited = parts.indices.filter { isEdited($0) }
+        let edited = parts.indices.filter { rangeEdited($0) }
         a.parts = originalParts
         analysis = a
         edited.forEach(remeasure)
